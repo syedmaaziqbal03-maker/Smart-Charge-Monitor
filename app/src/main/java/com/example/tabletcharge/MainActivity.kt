@@ -162,7 +162,7 @@ class MainActivity : Activity() {
         rows["Battery level"]?.text = "" + pct.roundToInt() + "%"
         rows["Charging"]?.text = if (full) "Full" else if (charging) "Yes" else "No"
         rows["Charging speed"]?.text =
-            if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt()) else na
+            if (!charging) "Not charging" else if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt()) else na
         rows["Temperature"]?.text =
             if (tempRaw != Int.MIN_VALUE) String.format("%.1f °C", tempRaw / 10f) else na
         rows["Voltage"]?.text = if (mv > 0) String.format("%.2f V", mv / 1000f) else na
