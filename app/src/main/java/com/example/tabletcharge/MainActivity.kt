@@ -104,8 +104,8 @@ class MainActivity : Activity() {
             line.addView(v); rows[label] = v; root.addView(line)
         }
         root.addView(TextView(this).apply {
-            text = "Speed, capacity and health come from sensors your tablet reports. " +
-                "Some tablets report none or inaccurate values."
+            text = "Values come from sensors your tablet reports and may be inaccurate. " +
+                "For exact battery health, use your tablet maker's own diagnostics app."
             textSize = 12f; setTextColor(Color.GRAY); setPadding(0, dp(20), 0, 0)
         })
         setContentView(ScrollView(this).apply { addView(root) })
@@ -135,21 +135,16 @@ class MainActivity : Activity() {
         // Capacity now: charge counter divided by charge level (needs level above ~20%).
         val counterUah = try { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) } catch (e: Throwable) { 0 }
         val capNow: Double? = if (counterUah > 0 && pct >= 20f) counterUah / 1000.0 / (pct / 100.0) else null
-        val capacityForTime = capNow ?: designMah
+        val design = designMah
+        val capacityForTime = capNow ?: design
 
-        // Health: Android 14+ reports it directly, otherwise estimate from capacity.
+        // Health percentage: only shown if the tablet reports it (Android 14 and newer).
         var healthPct: Int? = null
-        var healthNote = ""
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 val soh = bm.getIntProperty(10)
                 if (soh in 1..100) healthPct = soh
             } catch (e: Throwable) { }
-        }
-        val design = designMah
-        if (healthPct == null && capNow != null && design != null) {
-            healthPct = min(100.0, capNow / design * 100.0).roundToInt()
-            healthNote = " (estimate)"
         }
         var cycles: Int? = null
         if (Build.VERSION.SDK_INT >= 34) {
@@ -162,13 +157,15 @@ class MainActivity : Activity() {
         rows["Battery level"]?.text = "" + pct.roundToInt() + "%"
         rows["Charging"]?.text = if (full) "Full" else if (charging) "Yes" else "No"
         rows["Charging speed"]?.text =
-            if (!charging) "Not charging" else if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt()) else na
+            if (!charging) "Not charging"
+            else if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt())
+            else na
         rows["Temperature"]?.text =
             if (tempRaw != Int.MIN_VALUE) String.format("%.1f °C", tempRaw / 10f) else na
         rows["Voltage"]?.text = if (mv > 0) String.format("%.2f V", mv / 1000f) else na
         rows["Capacity now"]?.text = if (capNow != null) "" + capNow.roundToInt() + " mAh" else "Needs level above 20%"
         rows["Original capacity"]?.text = if (design != null) "" + design.roundToInt() + " mAh" else na
-        rows["Battery health"]?.text = if (healthPct != null) "" + healthPct + "%" + healthNote else na
+        rows["Battery health"]?.text = if (healthPct != null) "" + healthPct + "%" else "Not reported by tablet"
         rows["Health status"]?.text = when (healthCode) {
             BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
             BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheated"
