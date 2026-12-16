@@ -142,7 +142,7 @@ class MainActivity : Activity() {
         var healthNote = ""
         if (Build.VERSION.SDK_INT >= 34) {
             try {
-                val soh = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
+                val soh = bm.getIntProperty(10)
                 if (soh in 1..100) healthPct = soh
             } catch (e: Throwable) { }
         }
@@ -153,7 +153,7 @@ class MainActivity : Activity() {
         }
         var cycles: Int? = null
         if (Build.VERSION.SDK_INT >= 34) {
-            val c = i.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)
+            val c = i.getIntExtra("android.os.extra.CYCLE_COUNT", -1)
             if (c > 0) cycles = c
         }
 
@@ -165,4 +165,51 @@ class MainActivity : Activity() {
             if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt()) else na
         rows["Temperature"]?.text =
             if (tempRaw != Int.MIN_VALUE) String.format("%.1f °C", tempRaw / 10f) else na
-        rows["Voltage"]?.text
+        rows["Voltage"]?.text = if (mv > 0) String.format("%.2f V", mv / 1000f) else na
+        rows["Capacity now"]?.text = if (capNow != null) "" + capNow.roundToInt() + " mAh" else "Needs level above 20%"
+        rows["Original capacity"]?.text = if (design != null) "" + design.roundToInt() + " mAh" else na
+        rows["Battery health"]?.text = if (healthPct != null) "" + healthPct + "%" + healthNote else na
+        rows["Health status"]?.text = when (healthCode) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheated"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over voltage"
+            BatteryManager.BATTERY_HEALTH_COLD -> "Too cold"
+            BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Failure"
+            else -> "Unknown"
+        }
+        rows["Charge cycles"]?.text = if (cycles != null) cycles.toString() else na
+
+        if (full) {
+            timeView.text = "Fully charged"; subView.text = ""
+        } else if (!charging) {
+            timeView.text = "Not charging"; subView.text = "Plug in a charger to see the time to full."
+        } else if (ma == null || ma < 50 || capacityForTime == null) {
+            timeView.text = "Measuring..."
+            subView.text = "This tablet does not report enough data to estimate the time."
+        } else {
+            // Charging slows above 80%. Below 80% use the measured speed;
+            // above 80% assume about 40% of it, or 70% if already measured there.
+            val fastPct = max(0f, 80f - min(pct, 80f))
+            val slowPct = 100f - max(pct, 80f)
+            val slowFactor = if (pct >= 80f) 0.7 else 0.4
+            val hours = (fastPct / 100.0 * capacityForTime) / ma +
+                        (slowPct / 100.0 * capacityForTime) / (ma * slowFactor)
+            val m = max(1, (hours * 60).roundToInt())
+            timeView.text = if (m >= 60) "" + (m / 60) + " h " + (m % 60) + " min" else "" + m + " min"
+            val doneAt = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+                .format(java.util.Date(System.currentTimeMillis() + m * 60000L))
+            subView.text = "Full around " + doneAt
+        }
+    }
+
+    // Reads the battery size from Android's internal power profile; null if the device blocks it.
+    private fun readDesignCapacity(): Double? {
+        return try {
+            val c = Class.forName("com.android.internal.os.PowerProfile")
+            val o = c.getConstructor(Context::class.java).newInstance(this)
+            val v = c.getMethod("getBatteryCapacity").invoke(o) as Double
+            if (v > 0) v else null
+        } catch (e: Throwable) { null }
+    }
+}
