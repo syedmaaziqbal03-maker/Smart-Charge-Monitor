@@ -31,22 +31,41 @@ class MainActivity : Activity() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            refresh()
+            try {
+                refresh()
+            } catch (e: Throwable) {
+                showError(e)
+                return
+            }
             handler.postDelayed(this, 2000)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        designMah = readDesignCapacity()
-        buildUi()
+        try {
+            bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            designMah = readDesignCapacity()
+            buildUi()
+        } catch (e: Throwable) {
+            showError(e)
+        }
     }
 
-    override fun onResume() { super.onResume(); handler.post(ticker) }
+    override fun onResume() { super.onResume(); if (rows.isNotEmpty()) handler.post(ticker) }
     override fun onPause() { super.onPause(); handler.removeCallbacks(ticker) }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun showError(e: Throwable) {
+        val tv = TextView(this)
+        tv.text = "Error (please send a screenshot):\n\n" + android.util.Log.getStackTraceString(e)
+        tv.textSize = 12f
+        tv.setPadding(dp(16), dp(32), dp(16), dp(16))
+        val sv = ScrollView(this)
+        sv.addView(tv)
+        setContentView(sv)
+    }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
@@ -90,6 +109,7 @@ class MainActivity : Activity() {
             textSize = 12f; setTextColor(Color.GRAY); setPadding(0, dp(20), 0, 0)
         })
         setContentView(ScrollView(this).apply { addView(root) })
+        handler.post(ticker)
     }
 
     private fun refresh() {
@@ -107,13 +127,13 @@ class MainActivity : Activity() {
         val healthCode = i.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
 
         // Current: most devices report microamps, a few report milliamps.
-        val raw = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val raw = try { bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) } catch (e: Throwable) { Long.MIN_VALUE }
         val ma: Double? = if (raw == Long.MIN_VALUE || raw == 0L) null
             else if (abs(raw) < 10_000) abs(raw).toDouble() else abs(raw) / 1000.0
         val watts: Double? = if (ma != null && mv > 0) ma * mv / 1_000_000.0 else null
 
         // Capacity now: charge counter divided by charge level (needs level above ~20%).
-        val counterUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        val counterUah = try { bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) } catch (e: Throwable) { 0 }
         val capNow: Double? = if (counterUah > 0 && pct >= 20f) counterUah / 1000.0 / (pct / 100.0) else null
         val capacityForTime = capNow ?: designMah
 
@@ -121,11 +141,14 @@ class MainActivity : Activity() {
         var healthPct: Int? = null
         var healthNote = ""
         if (Build.VERSION.SDK_INT >= 34) {
-            val soh = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
-            if (soh in 1..100) healthPct = soh
+            try {
+                val soh = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATE_OF_HEALTH)
+                if (soh in 1..100) healthPct = soh
+            } catch (e: Throwable) { }
         }
-        if (healthPct == null && capNow != null && designMah != null) {
-            healthPct = min(100.0, capNow / designMah!! * 100.0).roundToInt()
+        val design = designMah
+        if (healthPct == null && capNow != null && design != null) {
+            healthPct = min(100.0, capNow / design * 100.0).roundToInt()
             healthNote = " (estimate)"
         }
         var cycles: Int? = null
@@ -135,58 +158,11 @@ class MainActivity : Activity() {
         }
 
         val na = "Not available"
-        rows["Tablet"]!!.text = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
-        rows["Battery level"]!!.text = "${pct.roundToInt()}%"
-        rows["Charging"]!!.text = when {
-            full -> "Full"; charging -> "Yes"; else -> "No"
-        }
-        rows["Charging speed"]!!.text =
-            if (watts != null && ma != null) "%.1f W (%d mA)".format(watts, ma.roundToInt()) else na
-        rows["Temperature"]!!.text =
-            if (tempRaw != Int.MIN_VALUE) "%.1f °C".format(tempRaw / 10f) else na
-        rows["Voltage"]!!.text = if (mv > 0) "%.2f V".format(mv / 1000f) else na
-        rows["Capacity now"]!!.text = capNow?.let { "${it.roundToInt()} mAh" } ?: "Needs level above 20%"
-        rows["Original capacity"]!!.text = designMah?.let { "${it.roundToInt()} mAh" } ?: na
-        rows["Battery health"]!!.text = healthPct?.let { "$it%$healthNote" } ?: na
-        rows["Health status"]!!.text = when (healthCode) {
-            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
-            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheated"
-            BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
-            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over voltage"
-            BatteryManager.BATTERY_HEALTH_COLD -> "Too cold"
-            BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Failure"
-            else -> "Unknown"
-        }
-        rows["Charge cycles"]!!.text = cycles?.toString() ?: na
-
-        when {
-            full -> { timeView.text = "Fully charged"; subView.text = "" }
-            !charging -> { timeView.text = "Not charging"; subView.text = "Plug in a charger to see the time to full." }
-            ma == null || ma < 50 || capacityForTime == null -> {
-                timeView.text = "Measuring…"
-                subView.text = "This tablet doesn’t report enough data to estimate the time."
-            }
-            else -> {
-                // Charging slows above 80%. Below 80% use the measured speed;
-                // above 80% assume about 40% of it, or 70% if already measured there.
-                val fastPct = max(0f, min(pct, 80f).let { 80f - it })
-                val slowPct = 100f - max(pct, 80f)
-                val slowFactor = if (pct >= 80f) 0.7 else 0.4
-                val hours = (fastPct / 100.0 * capacityForTime) / ma +
-                            (slowPct / 100.0 * capacityForTime) / (ma * slowFactor)
-                val m = max(1, (hours * 60).roundToInt())
-                timeView.text = if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
-                val doneAt = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
-                    .format(java.util.Date(System.currentTimeMillis() + m * 60_000L))
-                subView.text = "Full around $doneAt"
-            }
-        }
-    }
-
-    // Reads the battery size from Android's internal power profile; null if the device blocks it.
-    private fun readDesignCapacity(): Double? = try {
-        val c = Class.forName("com.android.internal.os.PowerProfile")
-        val o = c.getConstructor(Context::class.java).newInstance(this)
-        (c.getMethod("getBatteryCapacity").invoke(o) as Double).takeIf { it > 0 }
-    } catch (e: Throwable) { null }
-}
+        rows["Tablet"]?.text = Build.MANUFACTURER + " " + Build.MODEL
+        rows["Battery level"]?.text = "" + pct.roundToInt() + "%"
+        rows["Charging"]?.text = if (full) "Full" else if (charging) "Yes" else "No"
+        rows["Charging speed"]?.text =
+            if (watts != null && ma != null) String.format("%.1f W (%d mA)", watts, ma.roundToInt()) else na
+        rows["Temperature"]?.text =
+            if (tempRaw != Int.MIN_VALUE) String.format("%.1f °C", tempRaw / 10f) else na
+        rows["Voltage"]?.text
